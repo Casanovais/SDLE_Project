@@ -2,11 +2,13 @@
 import Dexie, { type Table } from 'dexie';
 
 export interface Item {
-  id?: number; // MUDANÇA: ID volta a ser opcional
+  id?: number;
   listID: string;
   name: string;
   quantity: number;
   checked: boolean;
+  lastModified: number; // NOVO: Timestamp LWW (vamos usar Date.now())
+  deleted: boolean;     // NOVO: A "Tombstone" (lápide)
 }
 
 export class ShoppingListDB extends Dexie {
@@ -15,10 +17,9 @@ export class ShoppingListDB extends Dexie {
   constructor() {
     super('shoppingListDB');
     // MUDANÇA: Aumenta a versão para aplicar o novo schema
-    this.version(3).stores({
-      // MUDANÇA: 'id' volta a ser auto-incrementado (++)
-      // 'listID' é agora um índice (para podermos fazer .where('listID'))
-      items: '++id, listID'
+    this.version(4).stores({
+      // MUDANÇA: Adiciona índices para 'lastModified' e 'deleted'
+      items: '++id, listID, lastModified, deleted'
     });
   }
 }
