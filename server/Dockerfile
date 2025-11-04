@@ -1,5 +1,5 @@
-# Use Go 1.25 Alpine
-FROM golang:1.25-alpine
+# Use Go 1.25 Alpine (com o caminho completo do registry para o podman)
+FROM docker.io/golang:1.25-alpine
 
 # Set working directory
 WORKDIR /app

@@ -14,3 +14,8 @@ services:
     volumes:
       - ./server:/app
     working_dir: /app
+    # Adiciona esta linha para sobrepor o CMD do Dockerfile
+    # Isto diz ao Go para compilar e correr o main.go em modo de desenvolvimento
+    command: go run main.go
+
+

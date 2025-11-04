@@ -1,5 +1,5 @@
-# Use Node 18
-FROM node:18-alpine
+# Use Node LTS (Long Term Support), que é 20+
+FROM node:lts-alpine
 
 # Set working directory
 WORKDIR /app
