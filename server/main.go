@@ -7,15 +7,20 @@ import (
 	"log"
 	"net/http"
 	"sync"
+	// A linha "time" foi removida daqui
 
 	"github.com/gin-gonic/gin"
 )
 
 type Item struct {
 	ID       int    `json:"id"`
+	ListID   string `json:"listID"`
 	Name     string `json:"name"`
 	Quantity int    `json:"quantity"`
 	Checked  bool   `json:"checked"`
+	// Campos LWW
+	LastModified int64 `json:"lastModified"`
+	Deleted      bool  `json:"deleted"`
 }
 
 var lists = make(map[string]map[int]Item)
@@ -58,11 +63,8 @@ func getListItemsHandler(c *gin.Context) {
 	listsMutex.RLock()
 	itemsMap, exists := lists[listID]
 	if !exists {
-		// MUDANÇA: Não retorna 404.
-		// Se a lista não existe (ex: servidor reiniciou),
-		// apenas retorna uma lista vazia. O cliente (Dexie) é a fonte da verdade.
 		listsMutex.RUnlock()
-		c.JSON(http.StatusOK, []Item{}) // Retorna uma slice vazia
+		c.JSON(http.StatusOK, []Item{})
 		return
 	}
 
@@ -85,27 +87,30 @@ func syncListItemsHandler(c *gin.Context) {
 	}
 
 	listsMutex.Lock()
-	_, exists := lists[listID]
+	serverList, exists := lists[listID]
 	if !exists {
-		// MUDANÇA: Não retorna 404.
-		// Se o servidor não conhece esta lista, cria-a.
-		// Isto corrige o erro de "Sync" após reiniciar o servidor.
 		log.Printf("Lista %s não encontrada, a criar...", listID)
-		lists[listID] = make(map[int]Item)
+		serverList = make(map[int]Item)
+		lists[listID] = serverList
 	}
 
-	log.Printf("Sincronizando %d itens para a lista %s", len(clientItems), listID)
+	log.Printf("Sincronizando (LWW Merge) %d itens para a lista %s", len(clientItems), listID)
 
-	// Lógica "Client Wins" (o cliente substitui os itens)
-	newListItems := make(map[int]Item)
-	for _, item := range clientItems {
-		// Importante: Só sincroniza itens que tenham um ID
-		// (isto liga-se à nossa correção no Dexie)
-		if item.ID != 0 {
-			newListItems[item.ID] = item
+	for _, clientItem := range clientItems {
+		if clientItem.ID == 0 {
+			continue
+		}
+
+		serverItem, itemExists := serverList[clientItem.ID]
+
+		if !itemExists {
+			serverList[clientItem.ID] = clientItem
+		} else {
+			if clientItem.LastModified > serverItem.LastModified {
+				serverList[clientItem.ID] = clientItem
+			}
 		}
 	}
-	lists[listID] = newListItems
 	listsMutex.Unlock()
 
 	c.JSON(http.StatusOK, gin.H{"status": "ok"})

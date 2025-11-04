@@ -1,5 +1,4 @@
 // client/src/App.tsx
-// Adiciona o 'useCallback'
 import React, { useState, useEffect, useCallback } from "react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -8,7 +7,7 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { db, type Item } from "./db";
 import { useLiveQuery } from "dexie-react-hooks";
 
-// ... (Componente HomePage não muda) ...
+// ... (HomePage não muda) ...
 function HomePage() {
   const createNewList = async () => {
     try {
@@ -45,54 +44,60 @@ function HomePage() {
 
 // Componente da Lista
 function ListPage({ listID }: { listID: string }) {
+  // MUDANÇA CRÍTICA: O Query agora filtra os items 'deleted: false'
   const items = useLiveQuery(
-    () => db.items.where('listID').equals(listID).toArray(),
+    () => db.items
+            .where('listID').equals(listID)
+            .and(item => !item.deleted) // Filtra as "tombstones"
+            .toArray(),
     [listID]
   );
 
   const [name, setName] = useState("");
   const [quantity, setQuantity] = useState(1);
 
-  // MUDANÇA: Envolvemos a lógica de 'fetch' num 'useCallback'
-  // para que a possamos re-utilizar em segurança no 'setInterval'
+  // MUDANÇA: Lógica de Polling (Fetch) agora faz "Merge LWW"
   const fetchFromServer = useCallback(async () => {
     try {
       const res = await fetch(`/api/lists/${listID}`);
       if (!res.ok) throw new Error('Falha ao ligar ao servidor');
 
       const serverItems = await res.json() as Item[];
-      const itemsWithListID = serverItems
-        .filter(item => item.id)
-        .map(item => ({ ...item, listID }));
+      
+      // Início da Lógica de Merge (Lado do Cliente)
+      for (const serverItem of serverItems) {
+        if (!serverItem.id) continue;
 
-      if (itemsWithListID.length > 0) {
-        // bulkPut é "inteligente": adiciona novos, atualiza existentes
-        await db.items.bulkPut(itemsWithListID); 
-        console.log(`Polling: Carregados ${itemsWithListID.length} itens da lista ${listID}.`);
+        const localItem = await db.items.get(serverItem.id);
+        
+        // Se o item não existe localmente, ou se o do servidor é mais recente
+        if (!localItem || serverItem.lastModified > localItem.lastModified) {
+          // Adiciona o listID (o servidor não o envia) e guarda
+          await db.items.put({ ...serverItem, listID });
+        }
       }
+      console.log(`Polling: Merge LWW de ${serverItems.length} itens da lista ${listID} completo.`);
+
     } catch (error) {
       console.error("Não foi possível carregar a lista:", error);
     }
-  }, [listID]); // Esta função é recriada se o listID mudar
+  }, [listID]);
 
-  // Efeito que corre apenas 1 vez quando a página carrega
+  // Efeito que corre 1 vez (não muda)
   useEffect(() => {
     fetchFromServer();
-  }, [fetchFromServer]); // Corre o fetch inicial
+  }, [fetchFromServer]);
 
-  // NOVO: Efeito para o Polling automático
+  // Efeito do Polling (não muda)
   useEffect(() => {
-    console.log("Iniciando polling a cada 3 segundos...");
-    // A cada 3000ms (3 segundos), vai buscar os dados ao servidor
+    console.log("Iniciando polling LWW a cada 3 segundos...");
     const interval = setInterval(() => {
       fetchFromServer();
     }, 3000);
-
-    // Limpa o intervalo quando o componente "morre"
     return () => clearInterval(interval);
-  }, [fetchFromServer]); // Reinicia o intervalo se o fetchFromServer mudar
+  }, [fetchFromServer]);
 
-  // ... (o resto das funções addItem, removeItem, toggleChecked continuam iguais) ...
+  // MUDANÇA: addItem agora define 'lastModified' e 'deleted'
   const addItem = async () => {
     if (!name) return;
     try {
@@ -101,31 +106,44 @@ function ListPage({ listID }: { listID: string }) {
         name,
         quantity,
         checked: false,
+        lastModified: Date.now(), // Adiciona Timestamp
+        deleted: false,           // Adiciona Tombstone
       };
       await db.items.add(newItem);
       setName("");
       setQuantity(1);
     } catch (error) {
-      console.error("Falha ao adicionar item: ", error); 
+      console.error("Falha ao adicionar item: ", error);
     }
   };
 
+  // MUDANÇA CRÍTICA: 'removeItem' agora é 'update'
   const removeItem = async (id: number) => {
     if (!id) return;
-    await db.items.delete(id);
+    // Não apagamos. Marcamos como 'deleted' e atualizamos o timestamp.
+    await db.items.update(id, {
+      deleted: true,
+      lastModified: Date.now()
+    });
   };
 
+  // MUDANÇA: 'toggleChecked' agora atualiza o timestamp
   const toggleChecked = async (id: number) => {
     if (!id) return;
     const item = await db.items.get(id);
     if (item) {
-      await db.items.update(id, { checked: !item.checked });
+      await db.items.update(id, {
+        checked: !item.checked,
+        lastModified: Date.now()
+      });
     }
   };
 
-  // Função de Sync (sem alterações)
+  // MUDANÇA: 'handleSync' agora envia *TODOS* os itens
+  // (incluindo os 'deleted') para o servidor fazer o merge LWW.
   const handleSync = async () => {
     try {
+      // Pega em *todos* os itens locais desta lista (incluindo deleted)
       const localItems = await db.items.where('listID').equals(listID).toArray();
       
       const res = await fetch(`/api/lists/${listID}/sync`, {
@@ -135,13 +153,16 @@ function ListPage({ listID }: { listID: string }) {
       });
 
       if (!res.ok) throw new Error('Falha ao sincronizar');
+      
+      // Otimização: Após o sync, vai buscar imediatamente o estado
+      // atualizado do servidor (que pode ter 'ganho' nalguns itens)
+      await fetchFromServer(); 
       alert('Sincronizado com a nuvem!');
     } catch (error) {
       console.error("Falha na sincronização:", error);
       alert('Falha ao sincronizar!');
     }
   };
-
 
   return (
     <div className="min-h-screen p-6 bg-gray-50 flex flex-col items-center">
@@ -195,7 +216,7 @@ function ListPage({ listID }: { listID: string }) {
                 <Button
                   variant="destructive"
                   size="sm"
-                  onClick={() => removeItem(item.id!)}
+                  onClick={() => removeItem(item.id!)} // Agora chama a função LWW
                 >
                   Delete
                 </Button>
