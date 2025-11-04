@@ -1,0 +1,14 @@
+services:
+  frontend:
+    build: ./client
+    ports:
+      - "5173:5173"
+    volumes:
+      - ./client:/app
+      - /app/node_modules  # <-- prevents overwriting node_modules
+    working_dir: /app
+
+  backend:
+    build: ./server
+    ports:
+      - "8080:8080"
