@@ -5,8 +5,6 @@ services:
       - "5173:5173"
     volumes:
       - ./client:/app
-      # ADD THIS LINE:
-      - /app/node_modules
     working_dir: /app
 
   backend:
@@ -15,6 +13,8 @@ services:
       - "8080:8080"
     volumes:
       - ./server:/app
+      # NOVO: Mapeia a pasta ./server-data (no teu PC) 
+      # para /app/data (no container).
+      # A nossa base de dados viverá aqui.
+      - ./server-data:/app/data
     working_dir: /app
-    command: go run main.go
-

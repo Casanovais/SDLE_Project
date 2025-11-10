@@ -6,6 +6,7 @@ import { Input } from "@/components/ui/input";
 import { Checkbox } from "@/components/ui/checkbox";
 import { db, type Item } from "./db";
 import { useLiveQuery } from "dexie-react-hooks";
+import { v4 as uuidv4 } from 'uuid'; // NOVO: Importa o gerador de UUID
 
 // ... (HomePage não muda) ...
 function HomePage() {
@@ -54,11 +55,9 @@ function ListPage({ listID }: { listID: string }) {
 
   const [name, setName] = useState("");
   const [quantity, setQuantity] = useState(1);
-
-  // NOVO: Estado para guardar o item que está a ser editado
   const [editingItem, setEditingItem] = useState<Item | null>(null);
 
-  // ... (Funções fetchFromServer, useEffect de fetch, useEffect de polling não mudam) ...
+  // MUDANÇA: O 'fetch' agora também faz o merge LWW
   const fetchFromServer = useCallback(async () => {
     if (!isOnline) return; // Do nothing when offline
     try {
@@ -68,11 +67,15 @@ function ListPage({ listID }: { listID: string }) {
       const serverItems = await res.json() as Item[];
       
       for (const serverItem of serverItems) {
+        // O ID agora é string
         if (!serverItem.id) continue;
+
         const localItem = await db.items.get(serverItem.id);
         
         if (!localItem || serverItem.lastModified > localItem.lastModified) {
-          await db.items.put({ ...serverItem, listID });
+          // O servidor não guarda 'listID' (está implicito)
+          // Mas o Dexie precisa dele.
+          await db.items.put({ ...serverItem, listID: listID });
         }
       }
       console.log(`Polling: Merge LWW de ${serverItems.length} itens da lista ${listID} completo.`);
@@ -82,6 +85,7 @@ function ListPage({ listID }: { listID: string }) {
     }
   }, [listID, isOnline]);
 
+  // useEffects (não mudam)
   useEffect(() => {
     if (isOnline) fetchFromServer();
   }, [fetchFromServer, isOnline]);
@@ -111,11 +115,12 @@ function ListPage({ listID }: { listID: string }) {
     };
   }, [fetchFromServer, isOnline]);
 
-  // addItem (não muda)
+  // MUDANÇA: addItem agora gera um UUID
   const addItem = async () => {
     if (!name) return;
     try {
       const newItem: Item = {
+        id: uuidv4(), // NOVO: Gera um ID único global
         listID: listID,
         name,
         quantity,
@@ -131,8 +136,8 @@ function ListPage({ listID }: { listID: string }) {
     }
   };
 
-  // removeItem (não muda)
-  const removeItem = async (id: number) => {
+  // MUDANÇA: 'id' é agora um string
+  const removeItem = async (id: string) => {
     if (!id) return;
     await db.items.update(id, {
       deleted: true,
@@ -140,8 +145,8 @@ function ListPage({ listID }: { listID: string }) {
     });
   };
 
-  // toggleChecked (não muda)
-  const toggleChecked = async (id: number) => {
+  // MUDANÇA: 'id' é agora um string
+  const toggleChecked = async (id: string) => {
     if (!id) return;
     const item = await db.items.get(id);
     if (item) {
@@ -170,30 +175,23 @@ function ListPage({ listID }: { listID: string }) {
     }
   };
   
-  // NOVO: Função para guardar a edição
+  // MUDANÇA: 'id' é agora um string
   const handleSaveEdit = async () => {
     if (!editingItem || !editingItem.id) return;
-
-    // Atualiza a DB local com o novo nome/quantidade e o timestamp LWW
     await db.items.update(editingItem.id, {
       name: editingItem.name,
       quantity: editingItem.quantity,
-      lastModified: Date.now() // A magia do LWW está aqui!
+      lastModified: Date.now()
     });
-
-    // Sai do modo de edição
     setEditingItem(null);
   };
 
-  // NOVO: Função para atualizar o estado de edição
+  // onEditChange (não muda)
   const onEditChange = (field: 'name' | 'quantity', value: string | number) => {
     if (!editingItem) return;
-    
-    // Garante que a quantidade é um número
     if (field === 'quantity') {
       value = Number(value) || 1;
     }
-    
     setEditingItem({
       ...editingItem,
       [field]: value
@@ -201,7 +199,7 @@ function ListPage({ listID }: { listID: string }) {
   };
 
   return (
-    <div className="min-h-screen p-6 bg-gray-50 flex flex-col items-center">
+    <div className="minh-screen p-6 bg-gray-50 flex flex-col items-center">
       <Card className="w-full max-w-md">
         <CardHeader>
           <div className="flex justify-between items-center">
@@ -247,12 +245,10 @@ function ListPage({ listID }: { listID: string }) {
           <ul className="space-y-2">
             {items?.map((item) => (
               <li
-                key={item.id} 
+                key={item.id} // A key é agora um UUID
                 className="flex justify-between items-center p-2 bg-white rounded shadow"
               >
-                {/* MUDANÇA: Lógica para mostrar Input ou Texto */}
                 {editingItem?.id === item.id ? (
-                  /* ---- MODO DE EDIÇÃO ---- */
                   <div className="flex-1 flex items-center gap-2">
                     <Input
                       value={editingItem.name}
@@ -269,14 +265,12 @@ function ListPage({ listID }: { listID: string }) {
                     <Button size="sm" onClick={handleSaveEdit}>Save</Button>
                   </div>
                 ) : (
-                  /* ---- MODO DE LEITURA ---- */
                   <>
                     <div className="flex items-center gap-2">
                       <Checkbox
                         checked={item.checked}
                         onCheckedChange={() => toggleChecked(item.id!)}
                       />
-                      {/* NOVO: Adiciona 'onDoubleClick' para editar */}
                       <span
                         className={item.checked ? "line-through text-gray-400" : "cursor-pointer"}
                         onDoubleClick={() => setEditingItem({ ...item })}
