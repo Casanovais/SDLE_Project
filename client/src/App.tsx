@@ -44,11 +44,10 @@ function HomePage() {
 
 // Componente da Lista
 function ListPage({ listID }: { listID: string }) {
-  // MUDANÇA CRÍTICA: O Query agora filtra os items 'deleted: false'
   const items = useLiveQuery(
     () => db.items
             .where('listID').equals(listID)
-            .and(item => !item.deleted) // Filtra as "tombstones"
+            .and(item => !item.deleted)
             .toArray(),
     [listID]
   );
@@ -56,10 +55,10 @@ function ListPage({ listID }: { listID: string }) {
   const [name, setName] = useState("");
   const [quantity, setQuantity] = useState(1);
 
-  // MUDANÇA: Lógica de Polling (Fetch) agora faz "Merge LWW"
-  const [isOnline, setIsOnline] = useState<boolean>(typeof navigator !== 'undefined' ? navigator.onLine : true);
-  const pollingRef = useRef<number | null>(null);
+  // NOVO: Estado para guardar o item que está a ser editado
+  const [editingItem, setEditingItem] = useState<Item | null>(null);
 
+  // ... (Funções fetchFromServer, useEffect de fetch, useEffect de polling não mudam) ...
   const fetchFromServer = useCallback(async () => {
     if (!isOnline) return; // Do nothing when offline
     try {
@@ -68,15 +67,11 @@ function ListPage({ listID }: { listID: string }) {
 
       const serverItems = await res.json() as Item[];
       
-      // Início da Lógica de Merge (Lado do Cliente)
       for (const serverItem of serverItems) {
         if (!serverItem.id) continue;
-
         const localItem = await db.items.get(serverItem.id);
         
-        // Se o item não existe localmente, ou se o do servidor é mais recente
         if (!localItem || serverItem.lastModified > localItem.lastModified) {
-          // Adiciona o listID (o servidor não o envia) e guarda
           await db.items.put({ ...serverItem, listID });
         }
       }
@@ -87,12 +82,10 @@ function ListPage({ listID }: { listID: string }) {
     }
   }, [listID, isOnline]);
 
-  // Efeito que corre 1 vez (não muda) — apenas se estivermos online
   useEffect(() => {
     if (isOnline) fetchFromServer();
   }, [fetchFromServer, isOnline]);
 
-  // Efeito do Polling — só quando online
   useEffect(() => {
     if (!isOnline) {
       // Se ficarmos offline, interrompe o polling
@@ -118,7 +111,7 @@ function ListPage({ listID }: { listID: string }) {
     };
   }, [fetchFromServer, isOnline]);
 
-  // MUDANÇA: addItem agora define 'lastModified' e 'deleted'
+  // addItem (não muda)
   const addItem = async () => {
     if (!name) return;
     try {
@@ -127,8 +120,8 @@ function ListPage({ listID }: { listID: string }) {
         name,
         quantity,
         checked: false,
-        lastModified: Date.now(), // Adiciona Timestamp
-        deleted: false,           // Adiciona Tombstone
+        lastModified: Date.now(),
+        deleted: false,
       };
       await db.items.add(newItem);
       setName("");
@@ -138,17 +131,16 @@ function ListPage({ listID }: { listID: string }) {
     }
   };
 
-  // MUDANÇA CRÍTICA: 'removeItem' agora é 'update'
+  // removeItem (não muda)
   const removeItem = async (id: number) => {
     if (!id) return;
-    // Não apagamos. Marcamos como 'deleted' e atualizamos o timestamp.
     await db.items.update(id, {
       deleted: true,
       lastModified: Date.now()
     });
   };
 
-  // MUDANÇA: 'toggleChecked' agora atualiza o timestamp
+  // toggleChecked (não muda)
   const toggleChecked = async (id: number) => {
     if (!id) return;
     const item = await db.items.get(id);
@@ -160,29 +152,52 @@ function ListPage({ listID }: { listID: string }) {
     }
   };
 
-  // MUDANÇA: 'handleSync' agora envia *TODOS* os itens
-  // (incluindo os 'deleted') para o servidor fazer o merge LWW.
+  // handleSync (não muda)
   const handleSync = async () => {
     try {
-      // Pega em *todos* os itens locais desta lista (incluindo deleted)
       const localItems = await db.items.where('listID').equals(listID).toArray();
-      
       const res = await fetch(`/api/lists/${listID}/sync`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(localItems),
       });
-
       if (!res.ok) throw new Error('Falha ao sincronizar');
-      
-      // Otimização: Após o sync, vai buscar imediatamente o estado
-      // atualizado do servidor (que pode ter 'ganho' nalguns itens)
       await fetchFromServer(); 
       alert('Sincronizado com a nuvem!');
     } catch (error) {
       console.error("Falha na sincronização:", error);
       alert('Falha ao sincronizar!');
     }
+  };
+  
+  // NOVO: Função para guardar a edição
+  const handleSaveEdit = async () => {
+    if (!editingItem || !editingItem.id) return;
+
+    // Atualiza a DB local com o novo nome/quantidade e o timestamp LWW
+    await db.items.update(editingItem.id, {
+      name: editingItem.name,
+      quantity: editingItem.quantity,
+      lastModified: Date.now() // A magia do LWW está aqui!
+    });
+
+    // Sai do modo de edição
+    setEditingItem(null);
+  };
+
+  // NOVO: Função para atualizar o estado de edição
+  const onEditChange = (field: 'name' | 'quantity', value: string | number) => {
+    if (!editingItem) return;
+    
+    // Garante que a quantidade é um número
+    if (field === 'quantity') {
+      value = Number(value) || 1;
+    }
+    
+    setEditingItem({
+      ...editingItem,
+      [field]: value
+    });
   };
 
   return (
@@ -235,22 +250,49 @@ function ListPage({ listID }: { listID: string }) {
                 key={item.id} 
                 className="flex justify-between items-center p-2 bg-white rounded shadow"
               >
-                <div className="flex items-center gap-2">
-                  <Checkbox
-                    checked={item.checked}
-                    onCheckedChange={() => toggleChecked(item.id!)}
-                  />
-                  <span className={item.checked ? "line-through text-gray-400" : ""}>
-                    {item.name} (x{item.quantity})
-                  </span>
-                </div>
-                <Button
-                  variant="destructive"
-                  size="sm"
-                  onClick={() => removeItem(item.id!)} // Agora chama a função LWW
-                >
-                  Delete
-                </Button>
+                {/* MUDANÇA: Lógica para mostrar Input ou Texto */}
+                {editingItem?.id === item.id ? (
+                  /* ---- MODO DE EDIÇÃO ---- */
+                  <div className="flex-1 flex items-center gap-2">
+                    <Input
+                      value={editingItem.name}
+                      onChange={(e) => onEditChange('name', e.target.value)}
+                      className="flex-1 h-8"
+                    />
+                    <Input
+                      type="number"
+                      min={1}
+                      value={editingItem.quantity}
+                      onChange={(e) => onEditChange('quantity', e.target.value)}
+                      className="w-20 h-8"
+                    />
+                    <Button size="sm" onClick={handleSaveEdit}>Save</Button>
+                  </div>
+                ) : (
+                  /* ---- MODO DE LEITURA ---- */
+                  <>
+                    <div className="flex items-center gap-2">
+                      <Checkbox
+                        checked={item.checked}
+                        onCheckedChange={() => toggleChecked(item.id!)}
+                      />
+                      {/* NOVO: Adiciona 'onDoubleClick' para editar */}
+                      <span
+                        className={item.checked ? "line-through text-gray-400" : "cursor-pointer"}
+                        onDoubleClick={() => setEditingItem({ ...item })}
+                      >
+                        {item.name} (x{item.quantity})
+                      </span>
+                    </div>
+                    <Button
+                      variant="destructive"
+                      size="sm"
+                      onClick={() => removeItem(item.id!)}
+                    >
+                      Delete
+                    </Button>
+                  </>
+                )}
               </li>
             ))}
           </ul>
