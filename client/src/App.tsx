@@ -1,5 +1,5 @@
 // client/src/App.tsx
-import React, { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, useRef } from "react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -57,7 +57,11 @@ function ListPage({ listID }: { listID: string }) {
   const [quantity, setQuantity] = useState(1);
 
   // MUDANÇA: Lógica de Polling (Fetch) agora faz "Merge LWW"
+  const [isOnline, setIsOnline] = useState<boolean>(typeof navigator !== 'undefined' ? navigator.onLine : true);
+  const pollingRef = useRef<number | null>(null);
+
   const fetchFromServer = useCallback(async () => {
+    if (!isOnline) return; // Do nothing when offline
     try {
       const res = await fetch(`/api/lists/${listID}`);
       if (!res.ok) throw new Error('Falha ao ligar ao servidor');
@@ -81,21 +85,38 @@ function ListPage({ listID }: { listID: string }) {
     } catch (error) {
       console.error("Não foi possível carregar a lista:", error);
     }
-  }, [listID]);
+  }, [listID, isOnline]);
 
-  // Efeito que corre 1 vez (não muda)
+  // Efeito que corre 1 vez (não muda) — apenas se estivermos online
   useEffect(() => {
-    fetchFromServer();
-  }, [fetchFromServer]);
+    if (isOnline) fetchFromServer();
+  }, [fetchFromServer, isOnline]);
 
-  // Efeito do Polling (não muda)
+  // Efeito do Polling — só quando online
   useEffect(() => {
+    if (!isOnline) {
+      // Se ficarmos offline, interrompe o polling
+      if (pollingRef.current) {
+        clearInterval(pollingRef.current);
+        pollingRef.current = null;
+      }
+      console.log("Polling pausado (offline).");
+      return;
+    }
+
     console.log("Iniciando polling LWW a cada 3 segundos...");
-    const interval = setInterval(() => {
+    // start interval and keep id in ref so we can clear later
+    pollingRef.current = window.setInterval(() => {
       fetchFromServer();
     }, 3000);
-    return () => clearInterval(interval);
-  }, [fetchFromServer]);
+
+    return () => {
+      if (pollingRef.current) {
+        clearInterval(pollingRef.current);
+        pollingRef.current = null;
+      }
+    };
+  }, [fetchFromServer, isOnline]);
 
   // MUDANÇA: addItem agora define 'lastModified' e 'deleted'
   const addItem = async () => {
@@ -175,9 +196,19 @@ function ListPage({ listID }: { listID: string }) {
                 ID: {listID} (partilhe o link!)
               </p>
             </div>
-            <Button variant="outline" size="sm" onClick={handleSync}>
-              Sync
-            </Button>
+            <div className="flex items-center gap-2">
+              <Button variant="outline" size="sm" onClick={handleSync}>
+                Sync
+              </Button>
+              <Button
+                variant={isOnline ? "destructive" : "secondary"}
+                size="sm"
+                onClick={() => setIsOnline((v) => !v)}
+                title={isOnline ? "Switch to offline (pauses polling)" : "Switch to online (resumes polling)"}
+              >
+                {isOnline ? "Go Offline" : "Go Online"}
+              </Button>
+            </div>
           </div>
         </CardHeader>
         <CardContent>
