@@ -4,7 +4,8 @@ services:
     ports:
       - "5173:5173"
     volumes:
-      - ./client:/app
+      - ./client:/app          # [cite: 3] Esta linha "tapa" tudo...
+      - /app/node_modules      # NOVO: ...exceto esta pasta.
     working_dir: /app
 
   backend:
